@@ -356,7 +356,7 @@ function konuIstatistik(oturumlar) {
       if (o.tur === 'konu') {
         const k = al(b.ders, b.konu);
         k.soru += b.soru; k.d += b.d; k.y += b.y; k.b += b.b; k.oturum++;
-        if (o.sure) { k.sure += o.sure; k.sureSoru += b.soru; }
+        if (o.sure && sureDurum(o) === 'tamam') { k.sure += o.sure; k.sureSoru += b.soru; }
         if (!k.son || o.tarih > k.son) k.son = o.tarih;
       } else if (b.konular) {
         for (const [konu, n] of Object.entries(b.konular)) {
@@ -378,7 +378,7 @@ function konuIstatistik(oturumlar) {
 function dersHizi(oturumlar) {
   const m = {};
   for (const o of oturumlar) {
-    if (o.tur !== 'konu' || !o.sure) continue;
+    if (o.tur !== 'konu' || !o.sure || sureDurum(o) !== 'tamam') continue;
     const b = o.bolumler[0];
     const x = (m[b.ders] = m[b.ders] || { ders: b.ders, soru: 0, sure: 0, d: 0, y: 0, b: 0 });
     x.soru += b.soru; x.sure += o.sure; x.d += b.d; x.y += b.y; x.b += b.b;
@@ -632,7 +632,29 @@ function aiPaket(kod, oz, hedef) {
 }
 const AI_ISTEM = 'Sen, LGS hazırlık sürecinde öğretmene yardım eden bir analiz asistanısın. Aşağıdaki JSON, bir öğrencinin (yalnızca kodla anılır) çalışma ve deneme özetidir. Tüm sayılar kodla hesaplanmıştır; yeniden hesaplama yapma, verilen sayıları kullan.\n\nKurallar:\n- Bir konu veya örüntü hakkında yorum yapmak için en az 3 kayıt ve 10 soru verisi olmalı; yoksa "yeterli veri yok" yaz.\n- Her bulgu için hangi veriye dayandığını (alan adı ve değer) belirt.\n- Tanı koyma; kişilik veya psikolojik yorum yapma. Yalnızca çalışma verisinden yorum yap.\n- "veri_yeterli" false ise genel bir uyarı ver ve kesin hüküm kurma.\n- "konu_trendi" son 2 haftayı önceki 3 haftayla karşılaştırır; fark_puan yüzde puandır. durum "yetersiz" ise o konu için gelişme veya gerileme yorumu yapma. Gerileme veya yükselişi, varsa baskin_neden alanlarındaki değişimle birlikte değerlendir; nedeni kesinmiş gibi söyleme, öğretmenin görüşmede sorabileceği bir soru olarak öner.\n- Yanıtı yalnızca şu JSON biçiminde ver:\n{"genel":"…","bulgular":[{"baslik":"…","kanit":"…","oneri":"…"}],"gorusme_sorulari":["…","…","…"],"ogrenciye_mesaj_taslagi":"…"}\n\nÖğrenci verisi:\n';
 
+/* ---------- Süre denetimi ve kayıt zamanı ---------- */
+const SURE_SN = { tur: 15, mat: 25, fen: 20, ink: 12, din: 10, ing: 10 }; // soru başına en az saniye (yumuşak sınır)
+function sureEsik(bolumler) { // dakika cinsinden beklenen alt sınır
+  let sn = 0;
+  for (const b of bolumler || []) sn += (Number(b && b.soru) || 0) * (SURE_SN[b && b.ders] || 10);
+  return sn / 60;
+}
+function sureDurum(o) { // 'tamam' | 'yok' | 'kisa'
+  if (!o || !Array.isArray(o.bolumler)) return 'tamam';
+  if (o.sure == null) return o.tur === 'deneme' && o.hizli ? 'tamam' : 'yok';
+  return o.sure < sureEsik(o.bolumler) ? 'kisa' : 'tamam';
+}
+function sureUyariMetni(o) {
+  const soru = o.bolumler.reduce((a, b) => a + b.soru, 0);
+  return 'Girdiğin süre çok kısa görünüyor:\n' + soru + ' soru · ' + o.sure + ' dk\n(Bu soru sayısı için en az yaklaşık ' + Math.ceil(sureEsik(o.bolumler)) + ' dk beklenir.)\n\nTamam: yine de kaydet' + (o.tur === 'konu' ? ' (hız hesabına katılmaz)' : '') + '\nİptal: süreyi düzelt';
+}
+function kayitZamani(o) { // kimlik, kaydın oluşturulduğu anı içerir (uid): ilk 8 karakter, 36'lık tabanda ms
+  const m = o && typeof o.id === 'string' && /^[a-z0-9]{8}/.test(o.id) ? parseInt(o.id.slice(0, 8), 36) : NaN;
+  return m > 1577836800000 && m < 4102444800000 ? m : null;
+}
+
 const api = {
+  SURE_SN, sureEsik, sureDurum, sureUyariMetni, kayitZamani,
   KONU_SURUM, HAFTA_BASLANGIC, DERSLER, KONULAR, NEDEN_Y, NEDEN_B, AI_ISTEM,
   net, r2, fmt, uid, bugun, tarihGecerli, tarihTR, farkGun, gunEkle, haftaBasi, kisalt, isInt,
   dersBul, nedenListesi, nedenAd, oturumDogrula, temizOturum, tanimDogrula, konuSayilari,
@@ -1985,7 +2007,7 @@ function konuFormu() {
     h('div', { class: 'grid2' }, field('Tarih', tarih), field('Kaynak (ops.)', kaynak)),
     hizliTarih(F, tarih),
     h('div', { class: 'grid2' }, field('Ders', ders), field('Konu', konu)),
-    h('div', { class: 'grid4' }, sayiAlan('Doğru', 'd'), sayiAlan('Yanlış', 'y'), sayiAlan('Boş', 'b'), field('Süre (dk)', sure)),
+    h('div', { class: 'grid4' }, sayiAlan('Doğru', 'd'), sayiAlan('Yanlış', 'y'), sayiAlan('Boş', 'b'), field('Süre (dk, zorunlu)', sure)),
     toplam, yRows, bRows,
     field('Not (ops.)', not),
     hata,
@@ -1998,6 +2020,7 @@ function konuFormu() {
     dizileriEsitle(F.hy, y); dizileriEsitle(F.hb, b);
     const sureN = F.sure === '' ? null : say(F.sure);
     if (Number.isNaN(sureN)) hs.push('Süre tam sayı (dakika) olmalı');
+    else if (sureN == null) hs.push('Süre zorunlu: soruları kaç dakikada çözdüğünü yaz');
     const noCoz = r => (r.no === '' ? null : say(r.no));
     for (const [dz, sn] of [[F.hy, 'y'], [F.hb, 'b']]) for (const r of dz) {
       if (Number.isNaN(noCoz(r))) hs.push('Soru numaraları tam sayı olmalı');
@@ -2012,6 +2035,7 @@ function konuFormu() {
         ...F.hb.map(r => ({ ders: F.ders, konu: F.konu, no: noCoz(r), sonuc: 'b', neden: r.neden || null }))] };
     const c = LGS.temizOturum(o, yarin());
     if (!c) return UI.hataKutusu(hata, LGS.oturumDogrula(o, yarin()));
+    if (LGS.sureDurum(c) === 'kisa' && !confirm(LGS.sureUyariMetni(c))) return;
     S.oturumlar.push(c); kaydet(); esitleSessiz();
     UI.toast('Kaydedildi (' + LGS.tarihTR(c.tarih) + '): ' + LGS.dersBul(c.bolumler[0].ders).ad + ' · ' + c.bolumler[0].konu + ' · net ' + LGS.fmt(LGS.net(d, y)));
     F = yeniKonu(F); ciz2();
@@ -2044,7 +2068,7 @@ function denemeFormu() {
     field('Deneme tanımı', tanimSec, S.tanimlar.length ? 'Öğretmenin gönderdiği tanım seçilirse hatalı soruların konusu otomatik bulunur.' : 'Öğretmenden deneme tanım dosyası gelirse Aktar sekmesinden yükle.'),
     h('div', { class: 'grid2' }, field('Deneme adı', ad), field('Tarih', tarih)),
     hizliTarih(G, tarih),
-    field('Toplam süre (dk)', sure));
+    field('Toplam süre (dk, zorunlu)', sure));
   for (const d of D) {
     const x = G.ders[d.id];
     const calc = h('div', { class: 'calc', 'aria-live': 'polite' });
@@ -2077,6 +2101,7 @@ function denemeFormu() {
     const hs = [];
     const sureN = G.sure === '' ? null : say(G.sure);
     if (Number.isNaN(sureN)) hs.push('Süre tam sayı (dakika) olmalı');
+    else if (sureN == null) hs.push('Toplam süre zorunlu: denemeyi kaç dakikada çözdüğünü yaz');
     if (!G.ad.trim()) hs.push('Deneme adı girilmeli');
     const bolumler = [], hatalar = [];
     for (const d of D) {
@@ -2098,6 +2123,7 @@ function denemeFormu() {
     const o = { id: LGS.uid(), tarih: G.tarih, tur: 'deneme', kaynak: '', ad: G.ad.trim(), tanimId: tanim ? tanim.id : null, sure: sureN, not: G.not, bolumler, hatalar };
     const c = LGS.temizOturum(o, yarin());
     if (!c) return UI.hataKutusu(hata, [...new Set(LGS.oturumDogrula(o, yarin()))]);
+    if (LGS.sureDurum(c) === 'kisa' && !confirm(LGS.sureUyariMetni(c))) return;
     const ayni = S.oturumlar.find(x => x.tur === 'deneme' && ((c.tanimId && x.tanimId === c.tanimId) || x.tarih === c.tarih || x.ad.toLocaleLowerCase('tr') === c.ad.toLocaleLowerCase('tr')));
     if (ayni && !confirm('Benzer bir deneme zaten kayıtlı:\n' + ayni.ad + ' · ' + LGS.tarihTR(ayni.tarih) + (ayni.ekleyen === 'ogretmen' ? ' (öğretmen ekledi)' : '') + '\n\nYine de kaydedilsin mi?')) return;
     S.oturumlar.push(c); kaydet(); esitleSessiz();
@@ -2178,7 +2204,7 @@ function sunucuKarti() {
   const bilgi = h('p', { id: 'durum', 'aria-live': 'polite', text: durumMetni() });
   const son = S.sonSenkron ? 'Son eşitleme: ' + new Date(S.sonSenkron).toLocaleString('tr-TR') : 'Henüz eşitlenmedi';
   const redKap = S.red.length ? h('div', { class: 'notice', role: 'note' },
-    S.red.length + ' kayıt sunucu tarafından kabul edilmedi (geçersiz veya çok büyük). Bu kayıtlar yalnızca bu cihazda duruyor.') : null;
+    S.red.length + ' kayıt sunucu tarafından kabul edilmedi (geçersiz, çok büyük ya da süresiz). ' + (S.red.some(x => x.neden === 'sure-yok') ? 'Süresiz kayıtları silip süreyle yeniden gir. ' : '') + 'Bu kayıtlar yalnızca bu cihazda duruyor.') : null;
   const btn = h('button', { id: 'esitleBtn', class: 'btn birincil', type: 'button', text: 'Şimdi eşitle', onClick: async () => {
     const r = await esitle(false);
     UI.toast(r.hata ? r.hata : 'Eşitlendi');
